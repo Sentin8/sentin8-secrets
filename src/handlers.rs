@@ -36,6 +36,13 @@ pub struct AppState {
     /// Shield engine : the only access gate.
     /// The policy.
     pub policy: Arc<crate::policy::Engine>,
+    /// The boot-loaded workload registry map - the authorization record for
+    /// cert-presenting platform workloads (auth DESIGN §4.3f). A caller such
+    /// as Sentin8:AI resolving `secrets://ai/<name>` presents its Acme client
+    /// certificate; the TLS layer injects `X-Sentin8-Client-Cert-Subject` and
+    /// this map resolves the workload's scopes. Bearer tokens remain the path
+    /// for user/delegated callers.
+    pub workload_registry: sentin8::auth::workload_registry::WorkloadMap,
     /// Shared Sentin8:Policy admin surface ( - one
     /// implementation for every service; mounted in server::routes).
     /// The admin.
@@ -506,7 +513,7 @@ pub async fn rotate_secret(
     let updated = sqlx::query_as::<_, SecretRow>(
         "UPDATE secrets SET value_cipher = $3, key_version = $4, version = $5, status = 'active', updated_at = now()
          WHERE env_id = $1 AND name = $2
-         RETURNING id, name, description, value_cipher, key_version, version, status, created_by, env_id, created_at, updated_at",
+         RETURNING id, name, description, value_cipher, key_version, version, status, created_by, env_id, created_at, updated_at, expires_at",
     )
     .bind(env_id)
     .bind(&name)
@@ -657,7 +664,7 @@ pub async fn delete_secret(
     let row = sqlx::query_as::<_, SecretRow>(
         "UPDATE secrets SET status = 'disabled', updated_at = now()
          WHERE env_id = $1 AND name = $2
-         RETURNING id, name, description, value_cipher, key_version, version, status, created_by, env_id, created_at, updated_at",
+         RETURNING id, name, description, value_cipher, key_version, version, status, created_by, env_id, created_at, updated_at, expires_at",
     )
     .bind(env_id)
     .bind(&name)
@@ -764,20 +771,63 @@ pub struct ResolveResponse {
     tag = "secrets",
 )]
 /// Resolve secret.
+///
+/// Two authentication paths, both authorized by Shield (§5 step 5):
+///
+/// 1. **Certificate-first** (auth DESIGN §4.3f): a platform workload presents
+///    its Acme client certificate and the TLS layer injects the verified
+///    `X-Sentin8-Client-Cert-Subject`. The identity IS the certificate, so the
+///    workload's map-granted scopes seed the policy context and the secret is
+///    resolved in the SYSTEM env - a service resolving
+///    `secrets://ai/<name>` holds no user token and mints none. This is the
+///    production path for Sentin8:AI provider credentials (ai DESIGN §4.6).
+/// 2. **Bearer** (user/delegated callers): the token's `env_id` claim selects
+///    the env and its live roles/scopes drive the evaluation.
+///
+/// A request with neither credential is a 401; an unenrolled or disabled
+/// workload is a 401 (fail-closed), never a silent fallback.
 pub async fn resolve_secret(
     State(state): State<AppState>,
     headers: axum::http::HeaderMap,
     axum::Json(req): axum::Json<ResolveRequest>,
 ) -> Result<axum::Json<ResolveResponse>, (StatusCode, String)> {
-    let a = crate::auth::verify_token(&state.config, &headers).await?;
-    crate::policy::require_policy(
-        &state.policy,
-        &a,
-        &headers,
-        sentin8::shield::EvalTarget::new("sentin8:secrets:secret:read"),
-    )
-    .await?;
-    require_read_scope(&a)?;
+    let (env_id, subject, reader_type) =
+        match crate::auth::verify_cert_identity(&state.workload_registry, &headers).await? {
+            Some(identity) => {
+                // Certificate path: the registry row is the authorization
+                // record; its scopes seed the Shield context.
+                let scope_claim = identity.scopes.join(" ");
+                let ctx = sentin8::shield::runtime::request_ctx(
+                    &format!("m2m-{}", identity.workload),
+                    sentin8::config::SYSTEM_ENV_ID,
+                    "m2m",
+                    &scope_claim,
+                );
+                sentin8::shield::runtime::check_policy(
+                    &state.policy,
+                    &ctx,
+                    "sentin8:secrets:secret:read",
+                )
+                .await?;
+                (
+                    sentin8::config::SYSTEM_ENV_ID,
+                    format!("m2m-{}", identity.workload),
+                    "m2m",
+                )
+            }
+            None => {
+                let a = crate::auth::verify_token(&state.config, &headers).await?;
+                crate::policy::require_policy(
+                    &state.policy,
+                    &a,
+                    &headers,
+                    sentin8::shield::EvalTarget::new("sentin8:secrets:secret:read"),
+                )
+                .await?;
+                require_read_scope(&a)?;
+                (a.env_id(), a.sub().to_string(), "m2m")
+            }
+        };
 
     // Accept `secrets://<name>`, `sentin8-secrets://<name>` and bare names.
     let name = req
@@ -787,10 +837,16 @@ pub async fn resolve_secret(
         .unwrap_or(&req.r#ref)
         .to_string();
     validate_name(&name)?;
-    let env_id = a.env_id();
 
-    let (value, meta) =
-        resolve_internal(&state, env_id, &name, a.sub(), "sentin8:secrets", "m2m").await?;
+    let (value, meta) = resolve_internal(
+        &state,
+        env_id,
+        &name,
+        &subject,
+        "sentin8:secrets",
+        reader_type,
+    )
+    .await?;
 
     Ok(axum::Json(ResolveResponse {
         name: meta["name"].as_str().unwrap_or(&name).to_string(),

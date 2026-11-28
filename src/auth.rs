@@ -23,6 +23,24 @@ pub async fn verify_token(
     sentin8::auth::client::verify_bearer_token(&config.auth_client, headers).await
 }
 
+/// Certificate-first authentication with a bearer fallback (auth DESIGN
+/// §4.3f). An enrolled platform workload presents its Acme client certificate
+/// in the TLS handshake; the TLS layer CA-verifies it and injects
+/// `X-Sentin8-Client-Cert-Subject` (stripping client-supplied copies), and the
+/// boot-loaded registry map resolves that workload to its scopes. This is the
+/// path a service such as Sentin8:AI uses to resolve `secrets://ai/<name>` -
+/// it holds no user token and mints none.
+///
+/// Returns `Ok(None)` when the request carried no client certificate so the
+/// caller can fall through to the bearer path; an unenrolled or disabled
+/// workload is a hard 401 (fail-closed).
+pub async fn verify_cert_identity(
+    registry: &sentin8::auth::workload_registry::WorkloadMap,
+    headers: &HeaderMap,
+) -> Result<Option<sentin8::auth::client::WorkloadIdentity>, (StatusCode, String)> {
+    sentin8::auth::client::resolve_workload_identity(registry, headers).await
+}
+
 /// Extract the raw bearer token (compact JWT) from the Authorization
 /// header, without verifying. Used for the bus-inbox publisher columns
 /// (`publisher_id_token`) - the row already went through `verify_token`,

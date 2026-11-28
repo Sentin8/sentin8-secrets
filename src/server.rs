@@ -26,6 +26,24 @@ pub async fn build_state(
         config: Arc::new(config.clone()),
         pool: core.pool.clone(),
         policy: policy_engine.clone(),
+        // auth DESIGN §4.3f: boot-load the workload registry map (the
+        // token-free authorization record) so cert-presenting platform
+        // workloads - e.g. Sentin8:AI resolving `secrets://ai/<name>` - are
+        // authorized from their certificate identity alone. Fail-open with a
+        // warning when the map is unreachable at boot: the bearer path keeps
+        // serving, while certificate callers fail-closed until the next boot
+        // (enroll normally publishes the map before services start).
+        workload_registry: match sentin8::auth::workload_registry::WorkloadMap::boot_load(
+            "sentin8:secrets",
+        )
+        .await
+        {
+            Ok(map) => map,
+            Err(e) => {
+                tracing::warn!(error = %e, "secrets: workload registry map unavailable at boot - certificate-workload calls fail-closed until next boot");
+                sentin8::auth::workload_registry::WorkloadMap::boot_load_empty("sentin8:secrets")
+            }
+        },
         admin: sentin8::shield::admin::SharedAdminState {
             service: "sentin8:secrets".to_string(),
             pool: core.pool.clone(),

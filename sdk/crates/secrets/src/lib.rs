@@ -208,6 +208,71 @@ impl SecretResolver for ServiceResolver {
     }
 }
 
+/// Platform workload name for the calling service, used only by the
+/// env-derived [`resolve_credential`] convenience path. The platform's
+/// convention is the service's platform workload slug (`sentin8-ai` → `ai`,
+/// `bank8-ledger` → `bank8_ledger`), which is also the stem of the persisted
+/// pair in the m2m credentials directory. A service SHOULD state its identity
+/// explicitly via [`resolve_credential_as`] rather than rely on this guess.
+pub fn calling_workload() -> String {
+    if let Ok(w) = std::env::var("SENTIN8_SECRETS_WORKLOAD") {
+        if !w.is_empty() {
+            return w;
+        }
+    }
+    "cli".to_string()
+}
+
+/// Sentin8:Secrets base URL. `SENTIN8_SECRETS_URL` wins when set; otherwise the
+/// platform domain convention `https://secrets.ops.sys.{SENTIN8_DOMAIN}` is
+/// derived from the same `SENTIN8_DOMAIN` every service resolves its hostnames
+/// from - never a hardcoded literal.
+pub fn secrets_base_url() -> String {
+    if let Ok(u) = std::env::var("SENTIN8_SECRETS_URL") {
+        if !u.is_empty() {
+            return u;
+        }
+    }
+    let domain = std::env::var("SENTIN8_DOMAIN").unwrap_or_else(|_| "local.sentin8.dev".into());
+    format!("https://secrets.ops.sys.{domain}")
+}
+
+/// Resolve a `secrets://` reference presenting an EXPLICIT workload identity.
+///
+/// This is the entry point every service should use: the caller states the
+/// platform workload it authenticates as (for Sentin8:AI that is `ai`) and the
+/// Secrets service URL it was configured with at boot. The certificate for that
+/// workload is loaded from the persisted m2m pair (or minted from Acme on first
+/// use), and the resolve presents it in the TLS handshake - the certificate IS
+/// the identity, so no bearer token and no DCR row are involved.
+///
+/// # Errors
+/// Returns [`SecretError::Backend`] when the workload certificate cannot be
+/// established or the Secrets service cannot be reached - fail-closed, never a
+/// silent fallback to another backend.
+pub async fn resolve_credential_as(
+    credential_ref: &str,
+    workload: &str,
+    base_url: &str,
+) -> Result<SecretValue, SecretError> {
+    let reference = SecretRef::parse(credential_ref)?;
+    let ca = sentin8_m2m::platform_ca_path();
+    let domain = std::env::var("SENTIN8_DOMAIN").unwrap_or_else(|_| "local.sentin8.dev".into());
+    let issuer = std::env::var("SENTIN8_AUTH_ISSUER")
+        .unwrap_or_else(|_| format!("https://auth.ops.sys.{domain}"));
+    let cert = sentin8_m2m::ensure_workload_certificate(&issuer, workload, &ca)
+        .await
+        .map_err(|e| SecretError::Backend(format!("secrets identity: {e}")))?;
+    let resolver = ServiceResolver::with_workload_identity(
+        base_url.to_string(),
+        &cert.ca_cert_path,
+        &cert.cert_path,
+        &cert.key_path,
+    )
+    .map_err(|e| SecretError::Backend(format!("secrets client: {e}")))?;
+    resolver.resolve(&reference).await
+}
+
 /// Resolve a `backend://path` URI through the standard backend chain:
 /// `secrets://` → ServiceResolver, `env://` → EnvResolver,
 /// `file://` → FileResolver. Unknown backends error.
@@ -215,30 +280,7 @@ pub async fn resolve_credential(credential_ref: &str) -> Result<SecretValue, Sec
     let reference = SecretRef::parse(credential_ref)?;
     match reference.backend.as_str() {
         "secrets" | "service" | "sentin8-secrets" => {
-            // the platform path presents the calling workload's
-            // certificate - resolved from the shared m2m identity helpers.
-            // A missing identity surfaces as a Backend error (fail-closed;
-            // the caller diagnoses provisioning, never a silent fallback).
-            let base = std::env::var("SENTIN8_SECRETS_URL")
-                .unwrap_or_else(|_| "https://secrets.ops.sys.localhost.local".into());
-            let ca = sentin8_m2m::platform_ca_path();
-            let workload = std::env::var("SENTIN8_SECRETS_WORKLOAD")
-                .ok()
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "cli".into());
-            let issuer = std::env::var("SENTIN8_AUTH_ISSUER")
-                .unwrap_or_else(|_| "https://auth.ops.sys.local.sentin8.dev".into());
-            let cert = sentin8_m2m::ensure_workload_certificate(&issuer, &workload, &ca)
-                .await
-                .map_err(|e| SecretError::Backend(format!("secrets identity: {e}")))?;
-            let resolver = ServiceResolver::with_workload_identity(
-                base,
-                &cert.ca_cert_path,
-                &cert.cert_path,
-                &cert.key_path,
-            )
-            .map_err(|e| SecretError::Backend(format!("secrets client: {e}")))?;
-            resolver.resolve(&reference).await
+            resolve_credential_as(credential_ref, &calling_workload(), &secrets_base_url()).await
         }
         "env" => EnvResolver.resolve(&reference).await,
         "file" => FileResolver::from_env_dir().resolve(&reference).await,
