@@ -3,7 +3,7 @@
 // SPDX-FileCopyrightText: Copyright Contributors to the Sentin8:Secrets
 // SPDX-License-Identifier: Apache-2.0
 
-//! Sentin8:Secrets Admin UI handlers - RFW definitions.
+//! Sentin8:Secrets Admin UI handlers - SDUI definitions.
 //! Served from `GET /v1/admin/ui/{page}`, rendered by Sentin8:Dash at runtime.
 
 use crate::handlers::AppState;
@@ -12,9 +12,9 @@ use axum::{
     http::{HeaderMap, StatusCode},
     Json,
 };
-use sentin8::rfw::page::*;
-use sentin8::rfw::response::AdminUiResponse;
-use sentin8::rfw::widget::*;
+use sentin8::sdui::page::*;
+use sentin8::sdui::response::AdminUiResponse;
+use sentin8::sdui::widget::*;
 use serde::Deserialize;
 
 /// Resolve the effective env_id for admin operations.
@@ -84,11 +84,11 @@ const WRITE_SCOPES: &[&str] = &[
     get,
     path = "/v1/admin/ui/{page}",
     params(
-        ("page" = String, Path, description = "RFW page name"),
+        ("page" = String, Path, description = "SDUI page name"),
         ("target_env_id" = String, Query, description = "Target env (RLS context)")
     ),
     responses(
-        (status = 200, description = "RFW page definition (rendered by Sentin8:Dash)", body = sentin8::rfw::AdminUiResponse),
+        (status = 200, description = "SDUI page definition (rendered by Sentin8:Dash)", body = sentin8::sdui::AdminUiResponse),
         (status = 403, description = "Caller lacks a secrets read/admin scope"),
         (status = 404, description = "Unknown page"),
     ),
@@ -130,7 +130,7 @@ pub async fn get_admin_ui(
             ))
             .build(),
         "secrets/new" => AdminPage::new("Add Secret")
-            .widget(RemoteWidget::Form(WidgetForm {
+            .widget(SduiWidget::Form(WidgetForm {
                 fields: vec![
                     WidgetFormField {
                         key: "name".into(),
@@ -215,7 +215,7 @@ pub async fn get_admin_ui(
                 .build()
         }
         "secrets/rotate" => AdminPage::new("Rotate Secret")
-            .widget(RemoteWidget::Form(WidgetForm {
+            .widget(SduiWidget::Form(WidgetForm {
                 fields: vec![
                     WidgetFormField {
                         key: "name".into(),
@@ -256,7 +256,7 @@ pub async fn get_admin_ui(
                 "Master key epoch, prune window, and stream family are configured via environment variables on the Secrets service (SENTIN8_SECRETS_*). Master-key rotation: set the new SENTIN8_SECRETS_MASTER_KEY, restart, then POST /v1/secrets/maintenance/re-encrypt with the previous key.",
             ))
             .build(),
-        p if sentin8::rfw::policy_page("sentin8:secrets", p).is_some() => sentin8::rfw
+        p if sentin8::sdui::policy_page("sentin8:secrets", p).is_some() => sentin8::sdui
             ::policy_page("sentin8:secrets", p)
             .expect("policy_page checked in guard")
             .build(),
@@ -276,7 +276,7 @@ pub async fn get_admin_ui(
         ("target_env_id" = String, Query, description = "Target env (RLS context)")
     ),
     responses(
-        (status = 200, description = "The resource's rows for the RFW table", body = sentin8::rfw::policy_pages::AdminDataRows),
+        (status = 200, description = "The resource's rows for the SDUI table", body = sentin8::sdui::policy_pages::AdminDataRows),
         (status = 403, description = "Caller lacks a secrets read/admin scope"),
         (status = 404, description = "Unknown resource"),
     ),
@@ -302,7 +302,7 @@ pub async fn get_admin_data(
     path = "/v1/admin/secrets",
     params(("target_env_id" = String, Query, description = "Target env (RLS context)")),
     responses(
-        (status = 200, description = "The secrets rows for the RFW table (no plaintext)", body = sentin8::rfw::policy_pages::AdminDataRows),
+        (status = 200, description = "The secrets rows for the SDUI table (no plaintext)", body = sentin8::sdui::policy_pages::AdminDataRows),
         (status = 403, description = "Caller lacks a secrets read/admin scope"),
     ),
     security(("sentin8:secrets:read" = [])),
@@ -440,7 +440,7 @@ async fn admin_data(
 }
 
 /// `POST /v1/admin/secrets` - store a secret from the admin form. Returns
-/// an RFW redirect to the secrets list. The value is encrypted server-side
+/// an SDUI redirect to the secrets list. The value is encrypted server-side
 /// exactly like the public API (`put_secret`).
 #[derive(Deserialize, utoipa::ToSchema)]
 /// Request body for adminupsert.
@@ -465,7 +465,7 @@ pub struct AdminUpsertRequest {
     params(("target_env_id" = String, Query, description = "Target env (RLS context)")),
     request_body = AdminUpsertRequest,
     responses(
-        (status = 200, description = "Secret stored encrypted (RFW redirect to the list)", body = sentin8::rfw::policy_pages::AdminRedirectAck),
+        (status = 200, description = "Secret stored encrypted (SDUI redirect to the list)", body = sentin8::sdui::policy_pages::AdminRedirectAck),
         (status = 403, description = "Caller lacks a secrets admin scope"),
     ),
     security(("sentin8:secrets:write" = [])),
@@ -573,7 +573,7 @@ pub struct AdminRotateRequest {
         ("target_env_id" = String, Query, description = "Target env (RLS context)")
     ),
     responses(
-        (status = 200, description = "Secret soft-disabled (RFW redirect)", body = sentin8::rfw::policy_pages::AdminRedirectAck),
+        (status = 200, description = "Secret soft-disabled (SDUI redirect)", body = sentin8::sdui::policy_pages::AdminRedirectAck),
         (status = 404, description = "Unknown secret name"),
     ),
     security(("sentin8:secrets:write" = [])),
@@ -628,7 +628,7 @@ pub async fn admin_disable_secret(
         ("target_env_id" = String, Query, description = "Target env (RLS context)")
     ),
     responses(
-        (status = 200, description = "One-time reveal (audited, never cached by the UI)", body = sentin8::rfw::policy_pages::AdminDataRows),
+        (status = 200, description = "One-time reveal (audited, never cached by the UI)", body = sentin8::sdui::policy_pages::AdminDataRows),
         (status = 404, description = "Unknown secret name"),
     ),
     security(("sentin8:secrets:write" = [])),
@@ -735,7 +735,7 @@ pub async fn admin_reveal_secret(
     params(("target_env_id" = String, Query, description = "Target env (RLS context)")),
     request_body = AdminRotateRequest,
     responses(
-        (status = 200, description = "New version stored (the previous retained until the prune window)", body = sentin8::rfw::policy_pages::AdminRedirectAck),
+        (status = 200, description = "New version stored (the previous retained until the prune window)", body = sentin8::sdui::policy_pages::AdminRedirectAck),
         (status = 404, description = "Unknown secret name"),
     ),
     security(("sentin8:secrets:write" = [])),
@@ -813,7 +813,7 @@ pub async fn admin_rotate_secret(
     Ok(Json(AdminUiResponse::redirect("secrets")))
 }
 
-// ── Small RFW constructors (shared shape with storage admin_ui) ─────────
+// ── Small SDUI constructors (shared shape with storage admin_ui) ─────────
 
 /// Optional `?name=` query param for history/reads data endpoints.
 #[derive(Deserialize, Default)]
@@ -837,8 +837,8 @@ fn table_with_actions(
     columns: Vec<WidgetDataTableColumn>,
     endpoint: &str,
     row_actions: Vec<WidgetButton>,
-) -> RemoteWidget {
-    RemoteWidget::DataTable(WidgetDataTable {
+) -> SduiWidget {
+    SduiWidget::DataTable(WidgetDataTable {
         columns,
         data_endpoint: endpoint.into(),
         sortable: true,
@@ -849,8 +849,8 @@ fn table_with_actions(
         row_actions,
     })
 }
-fn table(columns: Vec<WidgetDataTableColumn>, endpoint: &str) -> RemoteWidget {
-    RemoteWidget::DataTable(WidgetDataTable {
+fn table(columns: Vec<WidgetDataTableColumn>, endpoint: &str) -> SduiWidget {
+    SduiWidget::DataTable(WidgetDataTable {
         columns,
         data_endpoint: endpoint.into(),
         sortable: true,
@@ -879,11 +879,11 @@ fn row_action_post(label: &str, endpoint: &str) -> WidgetButton {
         icon: None,
     }
 }
-fn card(title: &str, body: &str) -> RemoteWidget {
-    RemoteWidget::Card(WidgetCard {
+fn card(title: &str, body: &str) -> SduiWidget {
+    SduiWidget::Card(WidgetCard {
         title: Some(title.into()),
         subtitle: None,
-        children: vec![RemoteWidget::Text(WidgetText {
+        children: vec![SduiWidget::Text(WidgetText {
             text: body.into(),
             text_type: WidgetTextType::Body,
             align: TextAlign::Left,

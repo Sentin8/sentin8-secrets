@@ -92,7 +92,7 @@ pub fn routes(
             "/v1/secrets/maintenance/re-encrypt",
             post(handlers::maintenance_re_encrypt),
         )
-        // ── Admin UI (RFW) ─────────────────────────────────────────────────
+        // ── Admin UI (SDUI) ─────────────────────────────────────────────────
         .route("/v1/admin/ui/{*page}", get(crate::admin_ui::get_admin_ui))
         .route("/v1/admin/{resource}", get(crate::admin_ui::get_admin_data))
         .route(
