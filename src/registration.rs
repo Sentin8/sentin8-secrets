@@ -177,22 +177,24 @@ pub fn print(section: Option<String>) -> anyhow::Result<()> {
         // owned by cron, declared here, provisioned by `vertical enroll`
         // (no boot-time cron registration - the deleted self-registration
         // path). The expiry scan runs daily 05:00; the version prune runs
-        // 05:30 right after it. Both proxy-call `/v1/internal/schedules/run`
-        // with `schedule_type` - the same maintenance the admin endpoint
+        // 05:30 right after it. `internalPath` is the PREFIX cron appends
+        // `/schedules/run` to (cron posts to
+        // `{baseUrl}{internalPath}/schedules/run`); this service dispatches on
+        // `scheduleType` in the body - the same maintenance the admin endpoint
         // runs (secrets DESIGN §10).
         schedules: &[
             ScheduleDecl {
                 schedule_type: "secrets-expiry-scan",
                 cron_expression: "0 5 * * *",
                 timezone: "UTC",
-                target_config: r#"{"internalPath": "/v1/internal/schedules/run", "scheduleType": "secrets-expiry-scan"}"#,
+                target_config: r#"{"internalPath": "/v1/internal", "scheduleType": "secrets-expiry-scan"}"#,
                 max_retries: 3,
             },
             ScheduleDecl {
                 schedule_type: "secrets-version-prune",
                 cron_expression: "30 5 * * *",
                 timezone: "UTC",
-                target_config: r#"{"internalPath": "/v1/internal/schedules/run", "scheduleType": "secrets-version-prune"}"#,
+                target_config: r#"{"internalPath": "/v1/internal", "scheduleType": "secrets-version-prune"}"#,
                 max_retries: 3,
             },
         ],
