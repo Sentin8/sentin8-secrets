@@ -211,7 +211,7 @@ impl SecretResolver for ServiceResolver {
 /// Platform workload name for the calling service, used only by the
 /// env-derived [`resolve_credential`] convenience path. The platform's
 /// convention is the service's platform workload slug (`sentin8-ai` → `ai`,
-/// `bank8-ledger` → `bank8_ledger`), which is also the stem of the persisted
+/// `example-ledger` → `example_ledger`), which is also the stem of the persisted
 /// pair in the m2m credentials directory. A service SHOULD state its identity
 /// explicitly via [`resolve_credential_as`] rather than rely on this guess.
 pub fn calling_workload() -> String {

@@ -120,7 +120,7 @@ impl SecretsClient {
 
 /// Encode a secret NAME for one path segment.
 ///
-/// A secret name may contain `/` (`bank8/payments/card_pan_key`), and the
+/// A secret name may contain `/` (`example/payments/card_pan_key`), and the
 /// service's route captures a single segment, `/v1/secrets/{name}`. Sent
 /// raw, a slashed name spans two segments and the route answers NOT FOUND.
 /// The separator is encoded as `%2F`, so the route captures one segment and
