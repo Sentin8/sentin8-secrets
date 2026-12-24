@@ -224,11 +224,17 @@ previous_version}`), `:disabled` (`{secret_id, name}`) - values never.
     handshake; the TLS layer CA-verifies it and injects
     `X-Sentin8-Client-Cert-Subject` (client-supplied copies are stripped), and
     the boot-loaded workload map resolves that subject to its scopes. The
-    identity IS the certificate, so the resolve runs in the SYSTEM env and no
-    bearer token exists on the wire - this is how a service such as Sentin8:AI
-    resolves `secrets://ai/<name>` for a provider credential. An unenrolled or
-    disabled workload is a 401 (fail-closed), never a fallback to another
-    backend.
+    identity IS the certificate and no bearer token exists on the wire - this
+    is how a service such as Sentin8:AI resolves `secrets://ai/<name>` for a
+    provider credential. Without a tenant selector the resolve runs in the
+    SYSTEM env. A workload acting for one tenant names it with
+    `x-sentin8-target-env-id` (the platform tenancy contract); the selector
+    is honored ONLY on this enrolled, scope-holding certificate path and
+    resolves the secret in the named env (its `secrets.secrets` row is
+    `UNIQUE (env_id, name)`). A malformed selector is refused 400, never
+    silently defaulted; the bearer path's env is its token claim and is never
+    widened by the header. An unenrolled or disabled workload is a 401
+    (fail-closed), never a fallback to another backend.
   - **Bearer**: user and delegated callers keep their JWT; the token's
     `env_id` claim selects the env and its live roles/scopes drive the
     evaluation.

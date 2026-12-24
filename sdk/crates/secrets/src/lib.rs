@@ -199,6 +199,19 @@ impl ServiceResolver {
             )?,
         })
     }
+
+    /// Resolve a reference in a named TENANT env (`x-sentin8-target-env-id`,
+    /// secrets DESIGN §5). Only an enrolled certificate workload holding
+    /// `sentin8:secrets:secret:read` may name a tenant.
+    pub async fn resolve_for_env(
+        &self,
+        reference: &SecretRef,
+        env_id: uuid::Uuid,
+    ) -> Result<SecretValue, SecretError> {
+        self.client
+            .resolve_for_env(&reference.to_uri(), env_id)
+            .await
+    }
 }
 
 #[async_trait]
@@ -255,6 +268,33 @@ pub async fn resolve_credential_as(
     workload: &str,
     base_url: &str,
 ) -> Result<SecretValue, SecretError> {
+    resolve_credential_in_env(credential_ref, workload, base_url, None).await
+}
+
+/// Resolve a `secrets://` reference in a named TENANT env, presenting an
+/// EXPLICIT workload identity (secrets DESIGN §5 - the platform tenancy
+/// contract). The selector travels as `x-sentin8-target-env-id` and is
+/// honored only for an enrolled certificate workload holding
+/// `sentin8:secrets:secret:read`. `None` keeps the platform-plane SYSTEM env.
+///
+/// # Errors
+/// Returns [`SecretError::Backend`] when the workload certificate cannot be
+/// established or the Secrets service cannot be reached - fail-closed.
+pub async fn resolve_credential_as_env(
+    credential_ref: &str,
+    workload: &str,
+    base_url: &str,
+    env_id: uuid::Uuid,
+) -> Result<SecretValue, SecretError> {
+    resolve_credential_in_env(credential_ref, workload, base_url, Some(env_id)).await
+}
+
+async fn resolve_credential_in_env(
+    credential_ref: &str,
+    workload: &str,
+    base_url: &str,
+    env_id: Option<uuid::Uuid>,
+) -> Result<SecretValue, SecretError> {
     let reference = SecretRef::parse(credential_ref)?;
     let ca = sentin8_m2m::platform_ca_path();
     let domain = std::env::var("SENTIN8_DOMAIN").unwrap_or_else(|_| "local.sentin8.dev".into());
@@ -270,7 +310,10 @@ pub async fn resolve_credential_as(
         &cert.key_path,
     )
     .map_err(|e| SecretError::Backend(format!("secrets client: {e}")))?;
-    resolver.resolve(&reference).await
+    match env_id {
+        Some(env_id) => resolver.resolve_for_env(&reference, env_id).await,
+        None => resolver.resolve(&reference).await,
+    }
 }
 
 /// Resolve a `backend://path` URI through the standard backend chain:

@@ -57,7 +57,10 @@ graph TD
 
 - **Tenant context** - resolved from the auth token's `env_id` claim
   (globally unique), never from URL path segments; cross-env access is
-  validated at the authorization layer.
+  validated at the authorization layer. A certificate workload resolving
+  for one tenant names it with `x-sentin8-target-env-id` (the platform
+  tenancy contract, honored only on the enrolled, scope-holding
+  certificate path); without a selector it resolves in the SYSTEM env.
 - **Envelope** - `value_cipher` BYTEA carries the AES-256-GCM envelope
   (`v2:` prefix via `sentin8-crypto`) with a `key_version` column;
   `SENTIN8_AUTH_MASTER_KEY` is the master key source (same source as

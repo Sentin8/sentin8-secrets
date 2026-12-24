@@ -777,10 +777,13 @@ pub struct ResolveResponse {
 /// 1. **Certificate-first** (auth DESIGN §4.3f): a platform workload presents
 ///    its Acme client certificate and the TLS layer injects the verified
 ///    `X-Sentin8-Client-Cert-Subject`. The identity IS the certificate, so the
-///    workload's map-granted scopes seed the policy context and the secret is
-///    resolved in the SYSTEM env - a service resolving
-///    `secrets://ai/<name>` holds no user token and mints none. This is the
-///    production path for Sentin8:AI provider credentials (ai DESIGN §4.6).
+///    workload's map-granted scopes seed the policy context. Without a
+///    tenant selector the secret resolves in the SYSTEM env - a service
+///    resolving `secrets://ai/<name>` holds no user token and mints none
+///    (ai DESIGN §4.6). A workload acting for one tenant names it with
+///    `x-sentin8-target-env-id` (the platform tenancy contract, secrets
+///    DESIGN §5); the selector is honored ONLY on this enrolled,
+///    scope-holding certificate path and never widens the bearer path.
 /// 2. **Bearer** (user/delegated callers): the token's `env_id` claim selects
 ///    the env and its live roles/scopes drive the evaluation.
 ///
@@ -809,11 +812,25 @@ pub async fn resolve_secret(
                     "sentin8:secrets:secret:read",
                 )
                 .await?;
-                (
-                    sentin8::config::SYSTEM_ENV_ID,
-                    format!("m2m-{}", identity.workload),
-                    "m2m",
-                )
+                // Tenant selector (secrets DESIGN §5): a workload holding
+                // `sentin8:secrets:secret:read` resolves a tenant's secret by
+                // naming the env; a malformed selector is refused rather than
+                // silently falling back to the SYSTEM env.
+                let target_env = match headers
+                    .get("x-sentin8-target-env-id")
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    Some(raw) => uuid::Uuid::parse_str(raw).map_err(|_| {
+                        (
+                            StatusCode::BAD_REQUEST,
+                            "x-sentin8-target-env-id is not a UUID".to_string(),
+                        )
+                    })?,
+                    None => sentin8::config::SYSTEM_ENV_ID,
+                };
+                (target_env, format!("m2m-{}", identity.workload), "m2m")
             }
             None => {
                 let a = crate::auth::verify_token(&state.config, &headers).await?;

@@ -71,11 +71,33 @@ impl SecretsClient {
     /// The plaintext is wrapped in a zeroize-on-drop `SecretValue` and
     /// never logged.
     pub async fn resolve(&self, reference: &str) -> Result<SecretValue, SecretError> {
+        self.resolve_in_env(reference, None).await
+    }
+
+    /// Resolve a secret reference in a named TENANT env
+    /// (`x-sentin8-target-env-id` - the platform tenancy contract, secrets
+    /// DESIGN §5). The selector is honored only for an enrolled certificate
+    /// workload holding `sentin8:secrets:secret:read`; `None` keeps the
+    /// platform-plane SYSTEM env.
+    pub async fn resolve_for_env(
+        &self,
+        reference: &str,
+        env_id: uuid::Uuid,
+    ) -> Result<SecretValue, SecretError> {
+        self.resolve_in_env(reference, Some(env_id)).await
+    }
+
+    async fn resolve_in_env(
+        &self,
+        reference: &str,
+        env_id: Option<uuid::Uuid>,
+    ) -> Result<SecretValue, SecretError> {
         let url = format!("{}/v1/secrets/resolve", self.base_url);
-        let resp = self
-            .http
-            .post(&url)
-            .json(&ResolveBody { r#ref: reference })
+        let mut req = self.http.post(&url).json(&ResolveBody { r#ref: reference });
+        if let Some(env_id) = env_id {
+            req = req.header("x-sentin8-target-env-id", env_id.to_string());
+        }
+        let resp = req
             .send()
             .await
             .map_err(|e| SecretError::Backend(format!("secrets resolve: {e}")))?;
