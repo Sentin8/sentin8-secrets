@@ -175,6 +175,21 @@ pub async fn get_admin_ui(
                         help_text: None,
                         visible_if: None,
                     },
+                    WidgetFormField {
+                        key: "consumers".into(),
+                        label: "Consumers".into(),
+                        field_type: FormFieldType::Text,
+                        required: false,
+                        placeholder: Some("e.g. sentin8:post, sentin8:push".into()),
+                        default_value: None,
+                        options: None,
+                        validation: None,
+                        width: None,
+                        help_text: Some(
+                            "Comma-separated service identities allowed to resolve this secret on the certificate path. Empty admits no workload.".into(),
+                        ),
+                        visible_if: None,
+                    },
                 ],
                 submit_endpoint: "/v1/admin/secrets".into(),
                 submit_label: "Store Secret".into(),
@@ -346,8 +361,9 @@ async fn admin_data(
                 i32,
                 String,
                 chrono::DateTime<chrono::Utc>,
+                Vec<String>,
             )> = sqlx::query_as(
-                "SELECT id, name, version, status, updated_at FROM secrets
+                "SELECT id, name, version, status, updated_at, consumers FROM secrets
                      WHERE env_id = $1 ORDER BY name",
             )
             .bind(env_uuid)
@@ -355,13 +371,14 @@ async fn admin_data(
             .await
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("db error: {e}")))?;
             recs.iter()
-                .map(|(id, name, version, status, updated_at)| {
+                .map(|(id, name, version, status, updated_at, consumers)| {
                     serde_json::json!({
                         "id": id,
                         "name": name,
                         "version": version,
                         "status": status,
                         "updated_at": updated_at.to_rfc3339(),
+                        "consumers": consumers,
                     })
                 })
                 .collect()
@@ -439,6 +456,30 @@ async fn admin_data(
     Ok(Json(serde_json::Value::Array(rows)))
 }
 
+/// Deserialize `consumers` from either a JSON string array or the
+/// comma-separated text an SDUI form submits.
+fn de_consumers<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = <serde_json::Value as serde::Deserialize>::deserialize(deserializer)?;
+    let out = match value {
+        serde_json::Value::Array(items) => items
+            .into_iter()
+            .filter_map(|v| v.as_str().map(str::trim).map(str::to_string))
+            .filter(|s| !s.is_empty())
+            .collect(),
+        serde_json::Value::String(text) => text
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect(),
+        _ => Vec::new(),
+    };
+    Ok(out)
+}
+
 /// `POST /v1/admin/secrets` - store a secret from the admin form. Returns
 /// an SDUI redirect to the secrets list. The value is encrypted server-side
 /// exactly like the public API (`put_secret`).
@@ -456,6 +497,10 @@ pub struct AdminUpsertRequest {
     /// Optional expiry - emits `sentin8:secrets:secret:expiring` T-14d
     /// before it via the cron schedule (secrets README §7).
     pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// Service identities allowed to resolve this secret. The form
+    /// sends a comma-separated string. Empty admits no workload.
+    #[serde(default, deserialize_with = "de_consumers")]
+    pub consumers: Vec<String>,
 }
 
 /// Handle admin put secret.
@@ -496,8 +541,8 @@ pub async fn admin_put_secret(
     // must share one tenant transaction (secrets DESIGN §5).
     let mut tx = crate::handlers::begin_tenant_tx(&state.pool, env_uuid).await?;
     let row = sqlx::query_as::<_, (uuid::Uuid, i32)>(
-        r#"INSERT INTO secrets (name, description, value_cipher, key_version, version, status, created_by, env_id, expires_at)
-           VALUES ($1, $2, $3, 1, 1, 'active', $4, $5, $6)
+        r#"INSERT INTO secrets (name, description, value_cipher, key_version, version, status, created_by, env_id, expires_at, consumers)
+           VALUES ($1, $2, $3, 1, 1, 'active', $4, $5, $6, $7)
            ON CONFLICT (env_id, name) DO UPDATE
              SET description = EXCLUDED.description,
                  value_cipher = EXCLUDED.value_cipher,
@@ -505,6 +550,7 @@ pub async fn admin_put_secret(
                  version = secrets.version + 1,
                  status = 'active',
                  expires_at = EXCLUDED.expires_at,
+                 consumers = EXCLUDED.consumers,
                  updated_at = now()
          RETURNING id, version"#,
     )
@@ -514,6 +560,7 @@ pub async fn admin_put_secret(
     .bind(a.sub())
     .bind(env_uuid)
     .bind(req.expires_at)
+    .bind(&req.consumers)
     .fetch_one(&mut *tx)
     .await
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("db error: {e}")))?;

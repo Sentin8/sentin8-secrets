@@ -133,6 +133,7 @@ erDiagram
         int key_version "master-key epoch"
         int version "rotation counter"
         text status "active|disabled"
+        text[] consumers "workload identities allowed to resolve"
         timestamptz expires_at "nullable; T-14d expiring event"
         text created_by
         uuid env_id
@@ -235,6 +236,13 @@ previous_version}`), `:disabled` (`{secret_id, name}`) - values never.
     silently defaulted; the bearer path's env is its token claim and is never
     widened by the header. An unenrolled or disabled workload is a 401
     (fail-closed), never a fallback to another backend.
+    **Consumer binding**: a workload may resolve a secret only when
+    its identity (workload name, `service_type`, or the dash/underscore form
+    of that type) is an element of the row's `consumers` array; otherwise
+    403, even with `sentin8:secrets:secret:read`. An empty list admits no
+    workload. The read-audit row records the caller's real service identity
+    (`reader_service`), not the constant `sentin8:secrets`. The human reveal
+    path (bearer + `secret:admin`) is not consumer-bound; it is audited.
   - **Bearer**: user and delegated callers keep their JWT; the token's
     `env_id` claim selects the env and its live roles/scopes drive the
     evaluation.
@@ -328,6 +336,10 @@ graph LR
 10. No `unsafe` code; crypto is the shared envelope crate; the master
     key env var is `SENTIN8_SECRETS_MASTER_KEY` (the README's reference
     to `SENTIN8_AUTH_MASTER_KEY` is drift).
+11. **Consumer binding**: on the certificate path a workload
+    resolves a secret only when its identity is in `secrets.secrets.consumers`;
+    an empty list admits no workload. `PUT`/admin form carry consumers; the
+    read audit records the real reader service.
 
 ## 9. Testing Strategy
 

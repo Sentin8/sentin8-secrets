@@ -79,6 +79,7 @@ pub struct SecretRow {
     version: i32,
     status: String,
     created_by: String,
+    consumers: Vec<String>,
     env_id: uuid::Uuid,
     created_at: chrono::DateTime<chrono::Utc>,
     updated_at: chrono::DateTime<chrono::Utc>,
@@ -97,6 +98,7 @@ impl SecretRow {
             "key_version": self.key_version,
             "status": self.status,
             "created_by": self.created_by,
+            "consumers": self.consumers,
             "env_id": self.env_id,
             "created_at": self.created_at.to_rfc3339(),
             "updated_at": self.updated_at.to_rfc3339(),
@@ -116,7 +118,7 @@ async fn fetch_by_name(
 ) -> Result<Option<SecretRow>, (StatusCode, String)> {
     let mut tx = begin_tenant_tx(pool, env_id).await?;
     let row = sqlx::query_as::<_, SecretRow>(
-        "SELECT id, name, description, value_cipher, key_version, version, status, created_by, env_id, created_at, updated_at, expires_at
+        "SELECT id, name, description, value_cipher, key_version, version, status, created_by, consumers, env_id, created_at, updated_at, expires_at
          FROM secrets WHERE env_id = $1 AND name = $2",
     )
     .bind(env_id)
@@ -224,6 +226,30 @@ async fn emit_event(
 
 // ── Upsert ──────────────────────────────────────────────────────────────
 
+/// Deserialize `consumers` from either a JSON string array or a
+/// comma-separated string.
+fn de_consumers<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = <serde_json::Value as serde::Deserialize>::deserialize(deserializer)?;
+    let out = match value {
+        serde_json::Value::Array(items) => items
+            .into_iter()
+            .filter_map(|v| v.as_str().map(str::trim).map(str::to_string))
+            .filter(|s| !s.is_empty())
+            .collect(),
+        serde_json::Value::String(text) => text
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect(),
+        _ => Vec::new(),
+    };
+    Ok(out)
+}
+
 /// `PUT /v1/secrets/{name}` - upsert + new version.
 #[derive(Debug, serde::Deserialize, ToSchema)]
 /// Request body for upsertsecret.
@@ -238,6 +264,10 @@ pub struct UpsertSecretRequest {
     /// Optional expiry - a Cron schedule emits `sentin8:secrets:secret:expiring`
     /// T-14d before it (secrets README §7).
     pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// Service identities allowed to resolve this secret on the certificate
+    /// path. Empty admits no workload.
+    #[serde(default, deserialize_with = "de_consumers")]
+    pub consumers: Vec<String>,
 }
 
 #[utoipa::path(
@@ -287,8 +317,8 @@ pub async fn put_secret(
     // DESIGN §5).
     let mut tx = begin_tenant_tx(&state.pool, env_id).await?;
     let row = sqlx::query_as::<_, SecretRow>(
-        r#"INSERT INTO secrets (name, description, value_cipher, key_version, version, status, created_by, env_id, expires_at)
-           VALUES ($1, $2, $3, 1, 1, 'active', $4, $5, $6)
+        r#"INSERT INTO secrets (name, description, value_cipher, key_version, version, status, created_by, env_id, expires_at, consumers)
+           VALUES ($1, $2, $3, 1, 1, 'active', $4, $5, $6, $7)
            ON CONFLICT (env_id, name) DO UPDATE
              SET description = EXCLUDED.description,
                  value_cipher = EXCLUDED.value_cipher,
@@ -296,8 +326,9 @@ pub async fn put_secret(
                  version = secrets.version + 1,
                  status = 'active',
                  expires_at = EXCLUDED.expires_at,
+                 consumers = EXCLUDED.consumers,
                  updated_at = now()
-         RETURNING id, name, description, value_cipher, key_version, version, status, created_by, env_id, created_at, updated_at, expires_at"#,
+         RETURNING id, name, description, value_cipher, key_version, version, status, created_by, consumers, env_id, created_at, updated_at, expires_at"#,
     )
     .bind(&name)
     .bind(&req.description)
@@ -305,6 +336,7 @@ pub async fn put_secret(
     .bind(a.sub())
     .bind(env_id)
     .bind(req.expires_at)
+    .bind(&req.consumers)
     .fetch_one(&mut *tx)
     .await
     .map_err(db_err)?;
@@ -399,7 +431,7 @@ pub async fn list_secrets(
     let mut tx = begin_tenant_tx(&state.pool, env_id).await?;
     let rows: Vec<SecretRow> = if all {
         sqlx::query_as(
-            "SELECT id, name, description, value_cipher, key_version, version, status, created_by, env_id, created_at, updated_at, expires_at
+            "SELECT id, name, description, value_cipher, key_version, version, status, created_by, consumers, env_id, created_at, updated_at, expires_at
              FROM secrets WHERE env_id = $1 ORDER BY name",
         )
         .bind(env_id)
@@ -407,7 +439,7 @@ pub async fn list_secrets(
         .await
     } else {
         sqlx::query_as(
-            "SELECT id, name, description, value_cipher, key_version, version, status, created_by, env_id, created_at, updated_at, expires_at
+            "SELECT id, name, description, value_cipher, key_version, version, status, created_by, consumers, env_id, created_at, updated_at, expires_at
              FROM secrets WHERE env_id = $1 AND status = $2 ORDER BY name",
         )
         .bind(env_id)
@@ -513,7 +545,7 @@ pub async fn rotate_secret(
     let updated = sqlx::query_as::<_, SecretRow>(
         "UPDATE secrets SET value_cipher = $3, key_version = $4, version = $5, status = 'active', updated_at = now()
          WHERE env_id = $1 AND name = $2
-         RETURNING id, name, description, value_cipher, key_version, version, status, created_by, env_id, created_at, updated_at, expires_at",
+         RETURNING id, name, description, value_cipher, key_version, version, status, created_by, consumers, env_id, created_at, updated_at, expires_at",
     )
     .bind(env_id)
     .bind(&name)
@@ -664,7 +696,7 @@ pub async fn delete_secret(
     let row = sqlx::query_as::<_, SecretRow>(
         "UPDATE secrets SET status = 'disabled', updated_at = now()
          WHERE env_id = $1 AND name = $2
-         RETURNING id, name, description, value_cipher, key_version, version, status, created_by, env_id, created_at, updated_at, expires_at",
+         RETURNING id, name, description, value_cipher, key_version, version, status, created_by, consumers, env_id, created_at, updated_at, expires_at",
     )
     .bind(env_id)
     .bind(&name)
@@ -727,6 +759,7 @@ pub async fn reveal_secret(
         a.sub(),
         "sentin8:secrets",
         "user",
+        None,
     )
     .await?;
     let _ = value; // human response is the value string
@@ -794,9 +827,25 @@ pub async fn resolve_secret(
     headers: axum::http::HeaderMap,
     axum::Json(req): axum::Json<ResolveRequest>,
 ) -> Result<axum::Json<ResolveResponse>, (StatusCode, String)> {
+    // the certificate path carries the caller's workload identity,
+    // which drives both the consumer binding and the read-audit service.
+    let mut consumer_aliases: Option<Vec<String>> = None;
+    let mut reader_service = "sentin8:secrets".to_string();
     let (env_id, subject, reader_type) =
         match crate::auth::verify_cert_identity(&state.workload_registry, &headers).await? {
             Some(identity) => {
+                let mut aliases = vec![identity.workload.clone()];
+                if let Some(st) = identity.service_type.clone() {
+                    aliases.push(st.clone());
+                    aliases.push(st.replace(':', "-"));
+                    aliases.push(st.replace(':', "_"));
+                    aliases.push(sentin8::config::service_dash_form(&st));
+                }
+                consumer_aliases = Some(aliases);
+                reader_service = identity
+                    .service_type
+                    .clone()
+                    .unwrap_or_else(|| format!("m2m-{}", identity.workload));
                 // Certificate path: the registry row is the authorization
                 // record; its scopes seed the Shield context.
                 let scope_claim = identity.scopes.join(" ");
@@ -860,8 +909,9 @@ pub async fn resolve_secret(
         env_id,
         &name,
         &subject,
-        "sentin8:secrets",
+        &reader_service,
         reader_type,
+        consumer_aliases.as_deref(),
     )
     .await?;
 
@@ -885,10 +935,11 @@ async fn resolve_internal(
     reader_subject: &str,
     reader_service: &str,
     reader_type: &str,
+    consumer_aliases: Option<&[String]>,
 ) -> Result<(String, serde_json::Value), (StatusCode, String)> {
     let mut tx = begin_tenant_tx(&state.pool, env_id).await?;
     let row = sqlx::query_as::<_, SecretRow>(
-        "SELECT id, name, description, value_cipher, key_version, version, status, created_by, env_id, created_at, updated_at, expires_at
+        "SELECT id, name, description, value_cipher, key_version, version, status, created_by, consumers, env_id, created_at, updated_at, expires_at
          FROM secrets WHERE env_id = $1 AND name = $2",
     )
     .bind(env_id)
@@ -897,6 +948,21 @@ async fn resolve_internal(
     .await
     .map_err(db_err)?
     .ok_or((StatusCode::NOT_FOUND, format!("secret {name:?} not found")))?;
+    // the certificate path binds a secret to declared consumers. A
+    // workload that is not in the list is refused even with a scope that
+    // grants secret:read for the whole env.
+    if let Some(aliases) = consumer_aliases {
+        let bound = row
+            .consumers
+            .iter()
+            .any(|c| aliases.iter().any(|a| a == c));
+        if !bound {
+            return Err((
+                StatusCode::FORBIDDEN,
+                format!("secret {name:?} is not bound to this workload (consumers)"),
+            ));
+        }
+    }
     if row.status != "active" {
         // Disabled secrets refuse to resolve.
         return Err((

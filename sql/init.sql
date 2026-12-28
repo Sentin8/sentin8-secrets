@@ -26,6 +26,11 @@ CREATE TABLE IF NOT EXISTS secrets.secrets (
                     CHECK (status IN ('active', 'disabled')),
     expires_at      TIMESTAMPTZ,                   -- nullable; T-14d expiring event (secrets README §7)
     created_by      TEXT NOT NULL,
+    -- Service identities allowed to resolve this secret on the certificate
+    -- path (design/sentin8-security-hardening-design.md §3.9). A
+    -- workload whose registry identity (workload name, service_type or its
+    -- dash form) is an element may resolve; an empty list admits no workload.
+    consumers       TEXT[] NOT NULL DEFAULT '{}',
     env_id          UUID NOT NULL,
     created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -79,33 +84,33 @@ ALTER TABLE secrets.reads FORCE ROW LEVEL SECURITY;
 -- never business logic; db-design §7.0 binding rule).
 DROP POLICY IF EXISTS secrets_select ON secrets.secrets;
 CREATE POLICY secrets_select ON secrets.secrets
-    FOR SELECT USING (sentin8_current_env_id() = env_id);
+    FOR SELECT USING (sentin8_context_initialized() AND sentin8_current_env_id() = env_id);
 DROP POLICY IF EXISTS secrets_insert ON secrets.secrets;
 CREATE POLICY secrets_insert ON secrets.secrets
-    FOR INSERT WITH CHECK (sentin8_current_env_id() = env_id);
+    FOR INSERT WITH CHECK (sentin8_context_initialized() AND sentin8_current_env_id() = env_id);
 DROP POLICY IF EXISTS secrets_update ON secrets.secrets;
 CREATE POLICY secrets_update ON secrets.secrets
-    FOR UPDATE USING (sentin8_current_env_id() = env_id);
+    FOR UPDATE USING (sentin8_context_initialized() AND sentin8_current_env_id() = env_id);
 DROP POLICY IF EXISTS secrets_delete ON secrets.secrets;
 CREATE POLICY secrets_delete ON secrets.secrets
-    FOR DELETE USING (sentin8_current_env_id() = env_id);
+    FOR DELETE USING (sentin8_context_initialized() AND sentin8_current_env_id() = env_id);
 
 DROP POLICY IF EXISTS secrets_versions_select ON secrets.versions;
 CREATE POLICY secrets_versions_select ON secrets.versions
-    FOR SELECT USING (sentin8_current_env_id() = env_id);
+    FOR SELECT USING (sentin8_context_initialized() AND sentin8_current_env_id() = env_id);
 DROP POLICY IF EXISTS secrets_versions_insert ON secrets.versions;
 CREATE POLICY secrets_versions_insert ON secrets.versions
-    FOR INSERT WITH CHECK (sentin8_current_env_id() = env_id);
+    FOR INSERT WITH CHECK (sentin8_context_initialized() AND sentin8_current_env_id() = env_id);
 DROP POLICY IF EXISTS secrets_versions_delete ON secrets.versions;
 CREATE POLICY secrets_versions_delete ON secrets.versions
-    FOR DELETE USING (sentin8_current_env_id() = env_id);
+    FOR DELETE USING (sentin8_context_initialized() AND sentin8_current_env_id() = env_id);
 
 DROP POLICY IF EXISTS secrets_reads_select ON secrets.reads;
 CREATE POLICY secrets_reads_select ON secrets.reads
-    FOR SELECT USING (sentin8_current_env_id() = env_id);
+    FOR SELECT USING (sentin8_context_initialized() AND sentin8_current_env_id() = env_id);
 DROP POLICY IF EXISTS secrets_reads_insert ON secrets.reads;
 CREATE POLICY secrets_reads_insert ON secrets.reads
-    FOR INSERT WITH CHECK (sentin8_current_env_id() = env_id);
+    FOR INSERT WITH CHECK (sentin8_context_initialized() AND sentin8_current_env_id() = env_id);
 
 -- ── Grants ─────────────────────────────────────────────────────────────────
 

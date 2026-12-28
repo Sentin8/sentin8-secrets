@@ -34,6 +34,9 @@ struct UpsertBody<'a> {
     value: &'a str,
     #[serde(default)]
     description: &'a str,
+    /// Service identities allowed to resolve this secret.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    consumers: Vec<String>,
 }
 
 /// Response of `POST /v1/secrets/resolve`.
@@ -122,11 +125,28 @@ impl SecretsClient {
     /// are crates that need to persist credential material by reference
     /// instead of touching the owner's tables.
     pub async fn put(&self, name: &str, value: &str, description: &str) -> Result<(), SecretError> {
+        self.put_with_consumers(name, value, description, &[]).await
+    }
+
+    /// Store a secret value with the consumer binding. Consumers
+    /// are the service identities allowed to resolve it on the certificate
+    /// path; an empty list admits no workload.
+    pub async fn put_with_consumers(
+        &self,
+        name: &str,
+        value: &str,
+        description: &str,
+        consumers: &[String],
+    ) -> Result<(), SecretError> {
         let url = format!("{}/v1/secrets/{}", self.base_url, encode_path_name(name));
         let resp = self
             .http
             .put(&url)
-            .json(&UpsertBody { value, description })
+            .json(&UpsertBody {
+                value,
+                description,
+                consumers: consumers.to_vec(),
+            })
             .send()
             .await
             .map_err(|e| SecretError::Backend(format!("secrets put: {e}")))?;
