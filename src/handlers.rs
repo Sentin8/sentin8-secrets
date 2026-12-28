@@ -1251,7 +1251,7 @@ pub async fn maintenance_re_encrypt(
 /// (a) `expiry-scan` - emits `sentin8:secrets:secret:expiring` for every
 /// secret whose `expires_at` lands within the next 14 days (secrets
 /// README §7), (b) `version-prune` - drops prunable non-current versions
-/// using the service's own prune window (SECRETS-2, secrets DESIGN §10:
+/// using the service's own prune window (secrets DESIGN §10:
 /// the schedule is declared at boot next to `expiry-scan`). Authenticated
 /// by the cron ticker's M2M token (verified like any other principal
 /// under Shield).
@@ -1319,7 +1319,7 @@ pub async fn internal_schedules_run(
     // The cron row carries a single env; run the sweep for that env.
     let env_id = body.env_id;
 
-    // (b) version-prune (SECRETS-2): drop prunable non-current versions for
+    // (b) version-prune drop prunable non-current versions for
     // the schedule's env - the same predicate the admin endpoint runs, but
     // driven by Cron so the window holds without a user request. The prune
     // window disabled (`prune_days <= 0`) is a no-op, reported as disabled.

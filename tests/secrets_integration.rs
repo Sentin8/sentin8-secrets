@@ -369,7 +369,7 @@ async fn sec_secrets_reveal_writes_audit_row() {
 
 // ── sec_secrets_rls_fails_closed_without_context ────────────────────────
 
-/// Pinned invariant (secrets DESIGN §5, cross-cutting CC-5): under FORCE
+/// Pinned invariant (secrets DESIGN §5, cross-cutting): under FORCE
 /// RLS, a service-role connection WITHOUT tenant context must see zero
 /// rows and must fail INSERTs - the fail-closed posture the handler
 /// transactions (`begin_tenant_tx`) rely on. Runtime-skip when the
