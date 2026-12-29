@@ -20,9 +20,11 @@ runs via Cron proxy-back.
   dump or backup must never contain a usable provider key, PAN, PIN,
   or OAuth client secret.
 - **Two access paths, both audited.** Machines resolve values
-  programmatically (with a work-load-scoped token); humans reveal for
-  inspection - both write `reads` audit rows. An unaudited reveal is
-  the classic secret-store failure.
+  programmatically over their enrolled platform workload identity (a
+  certificate or an M2M bearer, consumer-bound to the secret); humans
+  reveal for inspection through the `secret:admin` route - both write
+  `reads` audit rows. An unaudited reveal is the classic secret-store
+  failure.
 - **Zeroize-on-drop plaintext.** Plaintext values live only inside
   request/response handling (the `SecretValue` wrapper zeroes on
   drop); metadata projections never serialize values.

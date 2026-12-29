@@ -829,9 +829,7 @@ pub async fn resolve_secret(
 ) -> Result<axum::Json<ResolveResponse>, (StatusCode, String)> {
     // the certificate path carries the caller's workload identity,
     // which drives both the consumer binding and the read-audit service.
-    let mut consumer_aliases: Option<Vec<String>> = None;
-    let mut reader_service = "sentin8:secrets".to_string();
-    let (env_id, subject, reader_type) =
+    let (env_id, subject, reader_type, reader_service, consumer_aliases) =
         match crate::auth::verify_cert_identity(&state.workload_registry, &headers).await? {
             Some(identity) => {
                 let mut aliases = vec![identity.workload.clone()];
@@ -841,8 +839,7 @@ pub async fn resolve_secret(
                     aliases.push(st.replace(':', "_"));
                     aliases.push(sentin8::config::service_dash_form(&st));
                 }
-                consumer_aliases = Some(aliases);
-                reader_service = identity
+                let reader_service = identity
                     .service_type
                     .clone()
                     .unwrap_or_else(|| format!("m2m-{}", identity.workload));
@@ -879,7 +876,13 @@ pub async fn resolve_secret(
                     })?,
                     None => sentin8::config::SYSTEM_ENV_ID,
                 };
-                (target_env, format!("m2m-{}", identity.workload), "m2m")
+                (
+                    target_env,
+                    format!("m2m-{}", identity.workload),
+                    "m2m",
+                    reader_service,
+                    Some(aliases),
+                )
             }
             None => {
                 let a = crate::auth::verify_token(&state.config, &headers).await?;
@@ -891,7 +894,37 @@ pub async fn resolve_secret(
                 )
                 .await?;
                 require_read_scope(&a)?;
-                (a.env_id(), a.sub().to_string(), "m2m")
+                // Consumer binding on the bearer path too (DESIGN.md §5,
+                // hardening §3.22.5): a workload identity carried by an M2M
+                // token (its sub / service_type) is bound to the secret's
+                // declared consumers exactly like a certificate workload,
+                // so the read scope alone never resolves a secret the caller
+                // is not a consumer of. A human (user/delegated token) is
+                // routed to the admin reveal surface, which is audited and
+                // scope-gated on `secret:admin`.
+                let a_sub = a.sub().to_string();
+                if !matches!(a.claims.token_tp.as_str(), "m2m") {
+                    return Err((
+                        StatusCode::FORBIDDEN,
+                        "secrets resolve is the machine (M2M) path - a user or \
+                         delegated token reveals a secret through the admin \
+                         reveal route"
+                            .to_string(),
+                    ));
+                }
+                let mut aliases = vec![a_sub.clone()];
+                if let Some(st) = a.claims.service_type.clone() {
+                    aliases.push(st.clone());
+                    aliases.push(st.replace(':', "-"));
+                    aliases.push(st.replace(':', "_"));
+                    aliases.push(sentin8::config::service_dash_form(&st));
+                }
+                let reader_service = a
+                    .claims
+                    .service_type
+                    .clone()
+                    .unwrap_or_else(|| a_sub.clone());
+                (a.env_id(), a_sub, "m2m", reader_service, Some(aliases))
             }
         };
 
@@ -952,10 +985,7 @@ async fn resolve_internal(
     // workload that is not in the list is refused even with a scope that
     // grants secret:read for the whole env.
     if let Some(aliases) = consumer_aliases {
-        let bound = row
-            .consumers
-            .iter()
-            .any(|c| aliases.iter().any(|a| a == c));
+        let bound = row.consumers.iter().any(|c| aliases.iter().any(|a| a == c));
         if !bound {
             return Err((
                 StatusCode::FORBIDDEN,
